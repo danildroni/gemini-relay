@@ -9,9 +9,18 @@ export default async function handler(req, res) {
   const keys = [];
   if (process.env.GEMINI_KEY) keys.push(process.env.GEMINI_KEY);
   if (process.env.GEMINI_KEY2) keys.push(process.env.GEMINI_KEY2);
+  if (process.env.GEMINI_KEY3) keys.push(process.env.GEMINI_KEY3);
   console.log("pupsik keys loaded:", keys.length);
 
-  let lastStatus = 0, lastText = "";
+  if (keys.length === 0) {
+    res.status(500)
+       .setHeader("Content-Type", "application/json")
+       .setHeader("x-pupsik-key", "none")
+       .send(JSON.stringify({ error: { message: "No Gemini API keys configured" } }));
+    return;
+  }
+
+  let lastStatus = 500, lastText = "";
   for (let i = 0; i < keys.length; i++) {
     let r;
     try {
@@ -37,7 +46,7 @@ export default async function handler(req, res) {
        .setHeader("Content-Type", "application/json")
        .setHeader("x-pupsik-key", String(i))
        .send(t);
-       return;
+    return;
   }
   console.log("pupsik ALL KEYS EXHAUSTED, status", lastStatus);
   res.status(lastStatus)
