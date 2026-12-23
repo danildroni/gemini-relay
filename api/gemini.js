@@ -1,8 +1,53 @@
 const ROTATABLE_RE = /quota|resource_exhausted|rate|limit|overloaded|unavailable|exhausted/i;
+const SEARCH_TRIGGER_RE = /(новост|погод|курс|цен[аыу]|сколько стоит|сегодня|вчера|сейчас|текущ|актуальн|последн|вышел|вышла|релиз|кто (такой|сейчас|выиграл|стал)|какой (год|день|счет|счёт)|202[567]|бесплатн.*тариф|лимит.*модел)/i;
 
 function shouldRotate(status, text) {
   if (status === 429 || status === 503 || status >= 500) return true;
   return ROTATABLE_RE.test(text || "");
+}
+
+function getLastUserText(contents) {
+  if (!Array.isArray(contents)) return "";
+  for (let i = contents.length - 1; i >= 0; i--) {
+    const m = contents[i];
+    if (m && m.role === "user" && Array.isArray(m.parts)) {
+      return m.parts.map((p) => p.text || "").join(" ").trim();
+    }
+  }
+  return "";
+}
+
+async function fetchTavilyContext(query) {
+  const apiKey = process.env.TAVILY_API_KEY;
+  if (!apiKey || !query) return "";
+  try {
+    const r = await fetch("https://api.tavily.com/search", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "Authorization": "Bearer " + apiKey,
+      },
+      body: JSON.stringify({
+        query: query.slice(0, 200),
+        search_depth: "basic",
+        max_results: 3,
+      }),
+      signal: AbortSignal.timeout(4000),
+    });
+    if (!r.ok) {
+      console.log("pupsik tavily status:", r.status);
+      return "";
+    }
+    const data = await r.json();
+    const items = Array.isArray(data.results) ? data.results.slice(0, 3) : [];
+    if (!items.length) return "";
+    return items
+      .map((it, idx) => `${idx + 1}. ${it.title || ""}: ${String(it.content || "").slice(0, 260)}`)
+      .join("\n");
+  } catch (e) {
+    console.log("pupsik tavily err:", String(e));
+    return "";
+  }
 }
 
 export default async function handler(req, res) {
@@ -17,6 +62,24 @@ export default async function handler(req, res) {
   const model = body.model || "gemini-3.5-flash-lite";
   delete body.model;
 
+  // Подключаем веб-поиск через Tavily только по триггеру
+  const lastUserText = getLastUserText(body.contents);
+  let usedSearch = false;
+  if (process.env.TAVILY_API_KEY && SEARCH_TRIGGER_RE.test(lastUserText)) {
+    const snippets = await fetchTavilyContext(lastUserText);
+    if (snippets) {
+      usedSearch = true;
+      const sysParts =
+        body.systemInstruction && Array.isArray(body.systemInstruction.parts)
+          ? [...body.systemInstruction.parts]
+          : [];
+      sysParts.push({
+        text: "Актуальные данные из веб-поиска (опирайся на них при ответе, кратко и по делу):\n" + snippets,
+      });
+      body.systemInstruction = { parts: sysParts };
+    }
+  }
+
   const url =
     "https://generativelanguage.googleapis.com/v1beta/models/" +
     encodeURIComponent(model) +
@@ -29,7 +92,7 @@ export default async function handler(req, res) {
     process.env.GEMINI_KEY3,
   ].filter(Boolean);
 
-  console.log("pupsik keys loaded:", keys.length);
+  console.log("pupsik keys loaded:", keys.length, "search:", usedSearch);
 
   if (keys.length === 0) {
     res
@@ -71,6 +134,7 @@ export default async function handler(req, res) {
         .status(r.status)
         .setHeader("Content-Type", "application/json")
         .setHeader("x-pupsik-key", String(i))
+        .setHeader("x-pupsik-search", usedSearch ? "1" : "0")
         .send(t);
       return;
     }
@@ -83,5 +147,6 @@ export default async function handler(req, res) {
     .status(lastStatus)
     .setHeader("Content-Type", "application/json")
     .setHeader("x-pupsik-key", "exhausted")
+    .setHeader("x-pupsik-search", usedSearch ? "1" : "0")
     .send(lastText);
 }
